@@ -32,10 +32,9 @@ class TestCoalescePendingTokens(CustomTestCase):
         override.install()
         self.addCleanup(override.restore)
 
-    def _pending_tokens(self, policy):
+    def _pending_tokens(self, policy, count_before_cached):
         prefix = list(range(CACHED))
         tree_cache = RadixCache.create_simulated()
-        tree_cache.insert(InsertParams(key=RadixKey(token_ids=array("q", prefix))))
         planner = SchedulePlanner(
             policy=policy,
             tree_cache=tree_cache,
@@ -54,19 +53,32 @@ class TestCoalescePendingTokens(CustomTestCase):
         ]
         scheduler = SimpleNamespace(
             tree_cache=tree_cache,
+            schedule_planner=planner,
             chunked_req=None,
-            waiting_queue=planner.calc_priority(queue),
             prefill_delayer=SimpleNamespace(
                 _coalesce_params=CoalesceParams(dp_size=2, chunk=16384, interval=10)
             ),
         )
-        return Scheduler._coalesce_pending_tokens(scheduler)
+
+        def count():
+            scheduler.waiting_queue = planner.calc_priority(queue)
+            return Scheduler._coalesce_pending_tokens(scheduler)
+
+        if count_before_cached:
+            count()
+        tree_cache.insert(InsertParams(key=RadixKey(token_ids=array("q", prefix))))
+        return count()
 
     def test_a_cached_prefix_is_not_pending(self):
         # fcfs and lof rank the waiting queue without matching it; lpm matches it.
         for policy in ("fcfs", "lof", "lpm"):
-            with self.subTest(policy=policy):
-                self.assertEqual(self._pending_tokens(policy), 3 * UNCACHED)
+            # The prefix may be cached only after the requests were first counted.
+            for count_before_cached in (False, True):
+                with self.subTest(policy=policy, before=count_before_cached):
+                    self.assertEqual(
+                        self._pending_tokens(policy, count_before_cached),
+                        3 * UNCACHED,
+                    )
 
 
 if __name__ == "__main__":
